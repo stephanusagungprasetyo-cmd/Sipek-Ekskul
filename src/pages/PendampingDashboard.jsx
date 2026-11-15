@@ -161,9 +161,17 @@ export default function PendampingDashboard() {
         }
       })
 
+      let countQuery = supabase.from('students').select('*', { count: 'exact', head: true })
+      if (selectedYear === '2025/2026') {
+        countQuery = countQuery.or('academic_year.eq.2025/2026,academic_year.is.null')
+      } else {
+        countQuery = countQuery.eq('academic_year', selectedYear)
+      }
+      const { count: studentTotal } = await countQuery
+
       setMonitoringStats(calculated)
       setSummaryStats({
-        totalStudents: totalAll,
+        totalStudents: studentTotal || 0,
         filledCount: totalFilled,
         pendingCount: Math.max(0, totalAll - totalFilled),
         totalEkskuls: ekskuls.length,
@@ -431,7 +439,7 @@ export default function PendampingDashboard() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Siswa Ekskul</p>
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Siswa Aktif</p>
             <p className="text-xl sm:text-2xl font-black text-slate-800 mt-1">
               {summaryStats.loading ? '...' : summaryStats.totalStudents}
             </p>
