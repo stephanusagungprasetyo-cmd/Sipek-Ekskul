@@ -6,6 +6,7 @@ import {
   Loader2, 
   Calendar, 
   ArrowUpDown, 
+  ChevronDown,
   ChevronLeft, 
   ChevronRight, 
   ChevronsLeft, 
@@ -66,6 +67,8 @@ export default function PelatihDashboard() {
   // Ekstrakurikuler & View Mode
   const [selectedEkskul, setSelectedEkskul] = useState(profile?.extracurricular_id || '')
   const [ekskuls, setEkskuls] = useState([])
+  const [selectedClass, setSelectedClass] = useState('all')
+  const [availableClasses, setAvailableClasses] = useState([])
   const [viewMode, setViewMode] = useState('attendance') // 'attendance' | 'practice' | 'knowledge'
 
   // Server-Side Pagination States (Pilihan: 10, 20, 50 - Default: 20)
@@ -112,12 +115,11 @@ export default function PelatihDashboard() {
     fetchLockStatus()
   }, [fetchLockStatus])
 
-  // Fetch list of extracurriculars on mount
+  // Fetch list of extracurriculars on mount (default tetap "-- Pilih Ekstrakurikuler --" jika user belum terikat ekskul)
   const fetchEkskuls = useCallback(async () => {
     const { data, error } = await supabase.from('extracurriculars').select('*').order('name')
     if (!error && data) {
       setEkskuls(data)
-      setSelectedEkskul(prev => prev || (data.length > 0 ? data[0].id : ''))
     }
   }, [])
 
@@ -125,7 +127,70 @@ export default function PelatihDashboard() {
     fetchEkskuls()
   }, [fetchEkskuls])
 
-  // Fetch paginated scores data based on selectedEkskul, selectedYear, selectedSemester, and pagination
+  // Fetch daftar kelas dinamis khusus untuk ekskul, tahun ajaran, dan semester terpilih (Opsi A)
+  const fetchAvailableClasses = useCallback(async () => {
+    if (!selectedEkskul) {
+      setAvailableClasses([])
+      return
+    }
+    try {
+      let query = supabase
+        .from('scores')
+        .select('students!inner(class_name, academic_year, wajib_id, pilihan_1_id, pilihan_2_id, pilihan_3_id, sem2_pilihan_1_id, sem2_pilihan_2_id, sem2_pilihan_3_id)')
+        .eq('extracurricular_id', selectedEkskul)
+        .eq('semester', Number(selectedSemester))
+        .limit(2000)
+
+      if (selectedSemester === '2') {
+        query = query.or(`wajib_id.eq.${selectedEkskul},sem2_pilihan_1_id.eq.${selectedEkskul},sem2_pilihan_2_id.eq.${selectedEkskul},sem2_pilihan_3_id.eq.${selectedEkskul},pilihan_1_id.eq.${selectedEkskul},pilihan_2_id.eq.${selectedEkskul},pilihan_3_id.eq.${selectedEkskul}`, { foreignTable: 'students' })
+      } else {
+        query = query.or(`wajib_id.eq.${selectedEkskul},pilihan_1_id.eq.${selectedEkskul},pilihan_2_id.eq.${selectedEkskul},pilihan_3_id.eq.${selectedEkskul}`, { foreignTable: 'students' })
+      }
+
+      if (selectedYear === '2025/2026') {
+        query = query.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'students' })
+      } else {
+        query = query.eq('students.academic_year', selectedYear)
+      }
+
+      let { data: rows, error } = await query
+
+      if (error) {
+        let fbQuery = supabase
+          .from('scores')
+          .select('students!inner(class_name, academic_year)')
+          .eq('extracurricular_id', selectedEkskul)
+          .limit(2000)
+
+        if (selectedYear === '2025/2026') {
+          fbQuery = fbQuery.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'students' })
+        } else {
+          fbQuery = fbQuery.eq('students.academic_year', selectedYear)
+        }
+
+        const fbRes = await fbQuery
+        rows = fbRes.data
+      }
+
+      const uniqueClasses = Array.from(
+        new Set(
+          (rows || [])
+            .map(r => r.students?.class_name?.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true, sensitivity: 'base' }))
+
+      setAvailableClasses(uniqueClasses)
+    } catch (err) {
+      console.error('Error fetching available classes:', err)
+    }
+  }, [selectedEkskul, selectedYear, selectedSemester])
+
+  useEffect(() => {
+    fetchAvailableClasses()
+  }, [fetchAvailableClasses])
+
+  // Fetch paginated scores data based on selectedEkskul, selectedYear, selectedSemester, selectedClass, and pagination
   const fetchData = useCallback(async () => {
     if (!selectedEkskul) {
       setData([])
@@ -186,18 +251,25 @@ export default function PelatihDashboard() {
         query = query.eq('students.academic_year', selectedYear)
       }
 
+      // Filter Kelas spesifik (case-insensitive agar 8a & 8A tetap cocok)
+      if (selectedClass !== 'all') {
+        query = query.ilike('students.class_name', selectedClass)
+      }
+
       // Filter Pencarian (Nama atau Kelas)
       if (debouncedSearch.trim()) {
         query = query.or(`name.ilike.%${debouncedSearch.trim()}%,class_name.ilike.%${debouncedSearch.trim()}%`, { foreignTable: 'students' })
       }
 
-      // Sorting
+      // Sorting baris utama berdasarkan kolom tabel relasi students (PostgREST to-one ordering)
       if (sortConfig.key === 'name') {
-        query = query.order('name', { foreignTable: 'students', ascending: sortConfig.direction === 'asc' })
+        query = query
+          .order('students(name)', { ascending: sortConfig.direction === 'asc' })
+          .order('students(class_name)', { ascending: true })
       } else {
         query = query
-          .order('class_name', { foreignTable: 'students', ascending: sortConfig.direction === 'asc' })
-          .order('name', { foreignTable: 'students', ascending: true })
+          .order('students(class_name)', { ascending: sortConfig.direction === 'asc' })
+          .order('students(name)', { ascending: true })
       }
 
       // Server-side Range
@@ -235,16 +307,22 @@ export default function PelatihDashboard() {
           fallbackQuery = fallbackQuery.eq('students.academic_year', selectedYear)
         }
 
+        if (selectedClass !== 'all') {
+          fallbackQuery = fallbackQuery.ilike('students.class_name', selectedClass)
+        }
+
         if (debouncedSearch.trim()) {
           fallbackQuery = fallbackQuery.or(`name.ilike.%${debouncedSearch.trim()}%,class_name.ilike.%${debouncedSearch.trim()}%`, { foreignTable: 'students' })
         }
 
         if (sortConfig.key === 'name') {
-          fallbackQuery = fallbackQuery.order('name', { foreignTable: 'students', ascending: sortConfig.direction === 'asc' })
+          fallbackQuery = fallbackQuery
+            .order('students(name)', { ascending: sortConfig.direction === 'asc' })
+            .order('students(class_name)', { ascending: true })
         } else {
           fallbackQuery = fallbackQuery
-            .order('class_name', { foreignTable: 'students', ascending: sortConfig.direction === 'asc' })
-            .order('name', { foreignTable: 'students', ascending: true })
+            .order('students(class_name)', { ascending: sortConfig.direction === 'asc' })
+            .order('students(name)', { ascending: true })
         }
 
         fallbackQuery = fallbackQuery.range(from, to)
@@ -264,7 +342,7 @@ export default function PelatihDashboard() {
     } finally {
       setLoading(false)
     }
-  }, [selectedEkskul, selectedYear, selectedSemester, page, pageSize, debouncedSearch, sortConfig])
+  }, [selectedEkskul, selectedYear, selectedSemester, selectedClass, page, pageSize, debouncedSearch, sortConfig])
 
   useEffect(() => {
     fetchData()
@@ -279,6 +357,7 @@ export default function PelatihDashboard() {
         { event: '*', schema: 'public', table: 'students' },
         () => {
           fetchData()
+          fetchAvailableClasses()
         }
       )
       .on(
@@ -300,7 +379,7 @@ export default function PelatihDashboard() {
     return () => {
       supabase.removeChannel(channel)
     }
-  }, [fetchData, fetchEkskuls, fetchLockStatus])
+  }, [fetchData, fetchAvailableClasses, fetchEkskuls, fetchLockStatus])
 
   // Status apakah penilaian saat ini terkunci
   const isLocked = selectedSemester === '1' && isSemester1Locked
@@ -381,16 +460,24 @@ export default function PelatihDashboard() {
 
   const handleYearChange = (year) => {
     setSelectedYear(year)
+    setSelectedClass('all')
     setPage(1)
   }
 
   const handleSemesterChange = (semester) => {
     setSelectedSemester(semester)
+    setSelectedClass('all')
     setPage(1)
   }
 
   const handleEkskulChange = (ekskulId) => {
     setSelectedEkskul(ekskulId)
+    setSelectedClass('all')
+    setPage(1)
+  }
+
+  const handleClassChange = (className) => {
+    setSelectedClass(className)
     setPage(1)
   }
 
@@ -529,23 +616,56 @@ export default function PelatihDashboard() {
         </div>
       )}
 
-      {/* Control Bar: Search & Page Size (Server-side Pagination Options: 10, 20, 50) */}
+      {/* Control Bar: Search, Filter Kelas & Page Size (Server-side Pagination Options: 10, 20, 50) */}
       <div className="bg-white rounded-2xl p-3 sm:p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
-          <input
-            type="text"
-            placeholder="Cari siswa atau kelas..."
-            className="input-field pl-10 py-1.5 text-xs w-full"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-          {searchTerm && (
-            <button 
-              onClick={() => setSearchTerm('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
+            <input
+              type="text"
+              placeholder="Cari siswa atau kelas..."
+              className="input-field pl-10 py-1.5 text-xs w-full"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+            {searchTerm && (
+              <button 
+                onClick={() => setSearchTerm('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          {/* Filter Kelas (Aktif setelah memilih ekskul, abu-abu + notif jika belum memilih ekskul) */}
+          {selectedEkskul ? (
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 sm:w-44">
+              <Filter size={13} className="text-primary-600 shrink-0" />
+              <select
+                value={selectedClass}
+                onChange={(e) => handleClassChange(e.target.value)}
+                className="text-xs font-bold text-slate-800 bg-transparent outline-none cursor-pointer w-full"
+                aria-label="Filter Kelas"
+              >
+                <option value="all">Semua Kelas</option>
+                {availableClasses.map(cls => (
+                  <option key={cls} value={cls}>Kelas {cls}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => toast.error('Silakan pilih ekstrakurikuler terlebih dahulu', { id: 'select-ekskul-first' })}
+              className="flex items-center justify-between gap-2 bg-slate-100 border border-slate-200 rounded-xl px-3 py-1.5 sm:w-44 text-slate-400 cursor-not-allowed select-none transition-colors hover:bg-slate-200/70"
+              title="Pilih ekstrakurikuler terlebih dahulu"
             >
-              <X size={13} />
+              <span className="flex items-center gap-1.5 text-xs font-semibold truncate">
+                <Filter size={13} className="text-slate-400 shrink-0" />
+                <span>Filter Kelas</span>
+              </span>
+              <ChevronDown size={13} className="text-slate-400 shrink-0" />
             </button>
           )}
         </div>

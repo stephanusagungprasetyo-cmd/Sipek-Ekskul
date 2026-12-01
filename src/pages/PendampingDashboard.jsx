@@ -20,7 +20,9 @@ import {
   ShieldCheck,
   Layers,
   X,
-  ArrowUpDown
+  ArrowUpDown,
+  Filter,
+  ChevronDown
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -41,9 +43,11 @@ export default function PendampingDashboard() {
   // Tab View Aktif: 'students' (Tabel Nilai Siswa) atau 'monitoring' (Progres Ekskul)
   const [activeTab, setActiveTab] = useState('students')
 
-  // Data Ekstrakurikuler
+  // Data Ekstrakurikuler & Filter Kelas
   const [ekskulList, setEkskulList] = useState([])
   const [selectedEkskulFilter, setSelectedEkskulFilter] = useState('all')
+  const [selectedClassFilter, setSelectedClassFilter] = useState('all')
+  const [availableClasses, setAvailableClasses] = useState([])
 
   // Server-side Pagination State (Tabel Siswa - Pilihan: 10, 20, 50)
   const [studentsScores, setStudentsScores] = useState([])
@@ -109,7 +113,7 @@ export default function PendampingDashboard() {
           .range(p * batchSize, (p + 1) * batchSize - 1)
 
         if (selectedYear === '2025/2026') {
-          query = query.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'students' })
+          query = query.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'student' })
         } else {
           query = query.eq('student.academic_year', selectedYear)
         }
@@ -123,7 +127,7 @@ export default function PendampingDashboard() {
             .range(p * batchSize, (p + 1) * batchSize - 1)
 
           if (selectedYear === '2025/2026') {
-            fbQuery = fbQuery.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'students' })
+            fbQuery = fbQuery.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'student' })
           } else {
             fbQuery = fbQuery.eq('student.academic_year', selectedYear)
           }
@@ -189,6 +193,63 @@ export default function PendampingDashboard() {
     fetchOverviewData()
   }, [fetchOverviewData])
 
+  // Fetch daftar kelas dinamis khusus saat ekskul spesifik dipilih (Opsi A)
+  const fetchAvailableClasses = useCallback(async () => {
+    if (selectedEkskulFilter === 'all') {
+      setAvailableClasses([])
+      return
+    }
+    try {
+      let query = supabase
+        .from('scores')
+        .select('student:students!inner(class_name, academic_year)')
+        .eq('extracurricular_id', selectedEkskulFilter)
+        .eq('semester', Number(selectedSemester))
+        .limit(2000)
+
+      if (selectedYear === '2025/2026') {
+        query = query.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'student' })
+      } else {
+        query = query.eq('student.academic_year', selectedYear)
+      }
+
+      let { data: rows, error } = await query
+
+      if (error) {
+        let fbQuery = supabase
+          .from('scores')
+          .select('student:students!inner(class_name, academic_year)')
+          .eq('extracurricular_id', selectedEkskulFilter)
+          .limit(2000)
+
+        if (selectedYear === '2025/2026') {
+          fbQuery = fbQuery.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'student' })
+        } else {
+          fbQuery = fbQuery.eq('student.academic_year', selectedYear)
+        }
+
+        const fbRes = await fbQuery
+        rows = fbRes.data
+      }
+
+      const uniqueClasses = Array.from(
+        new Set(
+          (rows || [])
+            .map(r => r.student?.class_name?.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true, sensitivity: 'base' }))
+
+      setAvailableClasses(uniqueClasses)
+    } catch (err) {
+      console.error('Error fetching available classes:', err)
+    }
+  }, [selectedEkskulFilter, selectedYear, selectedSemester])
+
+  useEffect(() => {
+    fetchAvailableClasses()
+  }, [fetchAvailableClasses])
+
   // Fetch Tabel Siswa dengan Server-side Pagination
   const fetchStudentsScoresTable = useCallback(async () => {
     setLoadingTable(true)
@@ -222,7 +283,7 @@ export default function PendampingDashboard() {
 
       // Filter Tahun Ajaran pada relasi student
       if (selectedYear === '2025/2026') {
-        query = query.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'students' })
+        query = query.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'student' })
       } else {
         query = query.eq('student.academic_year', selectedYear)
       }
@@ -235,18 +296,25 @@ export default function PendampingDashboard() {
         query = query.eq('extracurricular_id', selectedEkskulFilter)
       }
 
+      // Filter Kelas jika ekskul & kelas spesifik dipilih (case-insensitive agar 8a & 8A cocok)
+      if (selectedEkskulFilter !== 'all' && selectedClassFilter !== 'all') {
+        query = query.ilike('student.class_name', selectedClassFilter)
+      }
+
       // Filter Pencarian Nama Siswa
       if (debouncedSearch.trim()) {
         query = query.ilike('student.name', `%${debouncedSearch.trim()}%`)
       }
 
-      // Sorting
+      // Sorting baris utama berdasarkan kolom tabel relasi student (PostgREST to-one ordering)
       if (sortConfig.key === 'student.class_name') {
         query = query
-          .order('class_name', { foreignTable: 'students', ascending: sortConfig.direction === 'asc' })
-          .order('name', { foreignTable: 'students', ascending: true })
+          .order('student(class_name)', { ascending: sortConfig.direction === 'asc' })
+          .order('student(name)', { ascending: true })
       } else if (sortConfig.key === 'student.name') {
-        query = query.order('name', { foreignTable: 'students', ascending: sortConfig.direction === 'asc' })
+        query = query
+          .order('student(name)', { ascending: sortConfig.direction === 'asc' })
+          .order('student(class_name)', { ascending: true })
       } else {
         query = query.order('updated_at', { ascending: sortConfig.direction === 'asc' })
       }
@@ -283,15 +351,29 @@ export default function PendampingDashboard() {
           `, { count: 'exact' })
 
         if (selectedYear === '2025/2026') {
-          fallbackQuery = fallbackQuery.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'students' })
+          fallbackQuery = fallbackQuery.or('academic_year.eq.2025/2026,academic_year.is.null', { foreignTable: 'student' })
         } else {
           fallbackQuery = fallbackQuery.eq('student.academic_year', selectedYear)
         }
         if (selectedEkskulFilter !== 'all') {
           fallbackQuery = fallbackQuery.eq('extracurricular_id', selectedEkskulFilter)
         }
+        if (selectedEkskulFilter !== 'all' && selectedClassFilter !== 'all') {
+          fallbackQuery = fallbackQuery.ilike('student.class_name', selectedClassFilter)
+        }
         if (debouncedSearch.trim()) {
           fallbackQuery = fallbackQuery.ilike('student.name', `%${debouncedSearch.trim()}%`)
+        }
+        if (sortConfig.key === 'student.class_name') {
+          fallbackQuery = fallbackQuery
+            .order('student(class_name)', { ascending: sortConfig.direction === 'asc' })
+            .order('student(name)', { ascending: true })
+        } else if (sortConfig.key === 'student.name') {
+          fallbackQuery = fallbackQuery
+            .order('student(name)', { ascending: sortConfig.direction === 'asc' })
+            .order('student(class_name)', { ascending: true })
+        } else {
+          fallbackQuery = fallbackQuery.order('updated_at', { ascending: sortConfig.direction === 'asc' })
         }
         fallbackQuery = fallbackQuery.range(from, to)
         const res = await fallbackQuery
@@ -310,7 +392,7 @@ export default function PendampingDashboard() {
     } finally {
       setLoadingTable(false)
     }
-  }, [selectedYear, selectedSemester, selectedEkskulFilter, page, pageSize, debouncedSearch, sortConfig])
+  }, [selectedYear, selectedSemester, selectedEkskulFilter, selectedClassFilter, page, pageSize, debouncedSearch, sortConfig])
 
   useEffect(() => {
     fetchStudentsScoresTable()
@@ -324,6 +406,7 @@ export default function PendampingDashboard() {
       timer = setTimeout(() => {
         fetchOverviewData()
         fetchStudentsScoresTable()
+        fetchAvailableClasses()
       }, 1500)
     }
 
@@ -353,15 +436,35 @@ export default function PendampingDashboard() {
       if (timer) clearTimeout(timer)
       supabase.removeChannel(channel)
     }
-  }, [fetchOverviewData, fetchStudentsScoresTable, fetchEkskuls])
+  }, [fetchOverviewData, fetchStudentsScoresTable, fetchAvailableClasses, fetchEkskuls])
 
   const handleYearChange = (year) => {
     setSelectedYear(year)
+    setSelectedClassFilter('all')
     setPage(1)
   }
 
   const handleSemesterChange = (semester) => {
     setSelectedSemester(semester)
+    setSelectedClassFilter('all')
+    setPage(1)
+  }
+
+  const handleEkskulFilterChange = (ekskulId) => {
+    setSelectedEkskulFilter(ekskulId)
+    setSelectedClassFilter('all')
+    setPage(1)
+  }
+
+  const handleClassFilterChange = (className) => {
+    setSelectedClassFilter(className)
+    setPage(1)
+  }
+
+  const requestSort = (key) => {
+    let direction = 'asc'
+    if (sortConfig.key === key && sortConfig.direction === 'asc') direction = 'desc'
+    setSortConfig({ key, direction })
     setPage(1)
   }
 
@@ -644,15 +747,12 @@ export default function PendampingDashboard() {
           <div className="space-y-4">
             {/* Table Control Bar */}
             <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
                 {/* Filter Ekstrakurikuler */}
-                <div className="w-full sm:w-60">
+                <div className="w-full sm:w-56">
                   <select
                     value={selectedEkskulFilter}
-                    onChange={(e) => {
-                      setSelectedEkskulFilter(e.target.value)
-                      setPage(1)
-                    }}
+                    onChange={(e) => handleEkskulFilterChange(e.target.value)}
                     className="input-field py-2 text-xs font-semibold"
                   >
                     <option value="all">Semua Ekstrakurikuler</option>
@@ -662,8 +762,39 @@ export default function PendampingDashboard() {
                   </select>
                 </div>
 
+                {/* Filter Kelas (Abu-abu + notif jika belum memilih ekskul spesifik) */}
+                {selectedEkskulFilter !== 'all' ? (
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 w-full sm:w-44">
+                    <Filter size={13} className="text-primary-600 shrink-0" />
+                    <select
+                      value={selectedClassFilter}
+                      onChange={(e) => handleClassFilterChange(e.target.value)}
+                      className="text-xs font-bold text-slate-800 bg-transparent outline-none cursor-pointer w-full"
+                      aria-label="Filter Kelas"
+                    >
+                      <option value="all">Semua Kelas</option>
+                      {availableClasses.map(cls => (
+                        <option key={cls} value={cls}>Kelas {cls}</option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => toast.error('Silakan pilih ekstrakurikuler terlebih dahulu', { id: 'select-ekskul-first' })}
+                    className="flex items-center justify-between gap-2 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 w-full sm:w-44 text-slate-400 cursor-not-allowed select-none transition-colors hover:bg-slate-200/70"
+                    title="Pilih ekstrakurikuler terlebih dahulu"
+                  >
+                    <span className="flex items-center gap-1.5 text-xs font-semibold truncate">
+                      <Filter size={13} className="text-slate-400 shrink-0" />
+                      <span>Filter Kelas</span>
+                    </span>
+                    <ChevronDown size={13} className="text-slate-400 shrink-0" />
+                  </button>
+                )}
+
                 {/* Search Input */}
-                <div className="relative w-full sm:w-64">
+                <div className="relative w-full sm:w-60">
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
                   <input
                     type="text"
@@ -717,13 +848,7 @@ export default function PendampingDashboard() {
                           <th className="w-10 text-center py-2 px-1">No</th>
                           <th
                             className="cursor-pointer hover:text-primary-600 transition-colors py-2 px-2.5"
-                            onClick={() => {
-                              setSortConfig({
-                                key: 'student.name',
-                                direction: sortConfig.direction === 'asc' ? 'desc' : 'asc'
-                              })
-                              setPage(1)
-                            }}
+                            onClick={() => requestSort('student.name')}
                           >
                             <div className="flex items-center gap-1">
                               Nama Siswa <ArrowUpDown size={11} />
@@ -732,13 +857,7 @@ export default function PendampingDashboard() {
                           <th className="w-12 text-center py-2 px-1">JK</th>
                           <th
                             className="w-16 cursor-pointer hover:text-primary-600 transition-colors text-center py-2 px-1"
-                            onClick={() => {
-                              setSortConfig({
-                                key: 'student.class_name',
-                                direction: sortConfig.direction === 'asc' ? 'desc' : 'asc'
-                              })
-                              setPage(1)
-                            }}
+                            onClick={() => requestSort('student.class_name')}
                           >
                             <div className="flex items-center justify-center gap-1">
                               Kelas <ArrowUpDown size={11} />
@@ -950,6 +1069,7 @@ export default function PendampingDashboard() {
                           <button
                             onClick={() => {
                               setSelectedEkskulFilter(item.id)
+                              setSelectedClassFilter('all')
                               setActiveTab('students')
                               setPage(1)
                             }}
