@@ -5,6 +5,8 @@ import {
   PenTool, 
   Users, 
   FileText,
+  FileSpreadsheet,
+  BarChart3,
   School,
   ChevronLeft,
   ChevronRight,
@@ -13,9 +15,11 @@ import {
 import { useAuthStore } from '../../store/authStore'
 import logoKecil from '../../assets/Logo_BPK_PENABURlogokecil.png'
 
-const NavItem = ({ to, icon: Icon, children, isCollapsed }) => (
+const NavItem = ({ to, icon: Icon, children, isCollapsed, end = false, onNavigate }) => (
   <NavLink
     to={to}
+    end={end}
+    onClick={onNavigate}
     className={({ isActive }) => `
       flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group
       ${isActive 
@@ -27,14 +31,14 @@ const NavItem = ({ to, icon: Icon, children, isCollapsed }) => (
   >
     {({ isActive }) => (
       <>
-        <Icon size={20} className={`${isActive ? 'scale-110' : 'group-hover:scale-110'} transition-transform`} />
-        {!isCollapsed && <span className="font-semibold text-sm tracking-wide">{children}</span>}
+        <Icon size={20} className={`${isActive ? 'scale-110' : 'group-hover:scale-110'} transition-transform shrink-0`} />
+        {!isCollapsed && <span className="font-semibold text-sm tracking-wide leading-snug">{children}</span>}
       </>
     )}
   </NavLink>
 )
 
-export default function Sidebar({ isCollapsed, toggleCollapse }) {
+export default function Sidebar({ isCollapsed, toggleCollapse, onNavigate }) {
   const { profile, logout } = useAuthStore()
 
   return (
@@ -63,29 +67,32 @@ export default function Sidebar({ isCollapsed, toggleCollapse }) {
       <nav className="flex-1 px-3 space-y-1">
         {profile?.role === 'master_data' ? (
           <>
-            <NavItem to="/admin" icon={LayoutDashboard} isCollapsed={isCollapsed}>Dashboard</NavItem>
+            <NavItem to="/admin" icon={LayoutDashboard} isCollapsed={isCollapsed} onNavigate={onNavigate}>Dashboard</NavItem>
             <div className={`my-4 border-t border-white/10 mx-2 ${isCollapsed ? 'hidden' : ''}`} />
-            <NavItem to="/master-data" icon={Database} isCollapsed={isCollapsed}>Management Data Siswa</NavItem>
-            <NavItem to="/management-user" icon={Users} isCollapsed={isCollapsed}>Management User</NavItem>
+            <NavItem to="/master-data" icon={Database} isCollapsed={isCollapsed} onNavigate={onNavigate}>Management Data Siswa</NavItem>
+            <NavItem to="/management-user" icon={Users} isCollapsed={isCollapsed} onNavigate={onNavigate}>Management User</NavItem>
           </>
         ) : profile?.role === 'pendamping' ? (
           <>
-            <NavItem to="/pendamping" icon={LayoutDashboard} isCollapsed={isCollapsed}>Dashboard</NavItem>
+            <NavItem to="/pendamping" icon={LayoutDashboard} isCollapsed={isCollapsed} onNavigate={onNavigate}>Dashboard</NavItem>
             <div className={`my-4 border-t border-white/10 mx-2 ${isCollapsed ? 'hidden' : ''}`} />
-            <NavItem to="/input-nilai" icon={PenTool} isCollapsed={isCollapsed}>Input Nilai</NavItem>
+            <NavItem to="/input-nilai" icon={PenTool} isCollapsed={isCollapsed} onNavigate={onNavigate}>Input Nilai</NavItem>
           </>
         ) : profile?.role === 'koordinator' ? (
           <>
-            <NavItem to="/koordinator" icon={LayoutDashboard} isCollapsed={isCollapsed}>Dashboard</NavItem>
+            <NavItem to="/koordinator" end icon={LayoutDashboard} isCollapsed={isCollapsed} onNavigate={onNavigate}>Dashboard</NavItem>
+            <div className={`my-4 border-t border-white/10 mx-2 ${isCollapsed ? 'hidden' : ''}`} />
+            <NavItem to="/koordinator/monitoring" icon={BarChart3} isCollapsed={isCollapsed} onNavigate={onNavigate}>Monitoring Nilai Ekskul</NavItem>
+            <NavItem to="/koordinator/rekap" icon={FileSpreadsheet} isCollapsed={isCollapsed} onNavigate={onNavigate}>Rekap Nilai Siswa</NavItem>
           </>
         ) : (
           <>
-            <NavItem to="/" icon={LayoutDashboard} isCollapsed={isCollapsed}>Dashboard</NavItem>
+            <NavItem to="/" icon={LayoutDashboard} isCollapsed={isCollapsed} onNavigate={onNavigate}>Dashboard</NavItem>
             
             <div className={`my-4 border-t border-white/10 mx-2 ${isCollapsed ? 'hidden' : ''}`} />
             
             {profile?.role === 'pelatih' && (
-              <NavItem to="/input-nilai" icon={PenTool} isCollapsed={isCollapsed}>Input Nilai</NavItem>
+              <NavItem to="/input-nilai" icon={PenTool} isCollapsed={isCollapsed} onNavigate={onNavigate}>Input Nilai</NavItem>
             )}
           </>
         )}

@@ -86,12 +86,24 @@ function App() {
           
           <Route path="/koordinator" element={
             <ProtectedRoute allowedRoles={['koordinator']}>
-              <KoordinatorDashboard />
+              <KoordinatorDashboard pageMode="dashboard" />
+            </ProtectedRoute>
+          } />
+
+          <Route path="/koordinator/monitoring" element={
+            <ProtectedRoute allowedRoles={['koordinator']}>
+              <KoordinatorDashboard pageMode="monitoring" />
+            </ProtectedRoute>
+          } />
+
+          <Route path="/koordinator/rekap" element={
+            <ProtectedRoute allowedRoles={['koordinator']}>
+              <KoordinatorDashboard pageMode="rekap" />
             </ProtectedRoute>
           } />
 
           <Route path="/koordinator-monitoring" element={
-            <Navigate to="/koordinator" replace />
+            <Navigate to="/koordinator/monitoring" replace />
           } />
         </Route>
       </Routes>

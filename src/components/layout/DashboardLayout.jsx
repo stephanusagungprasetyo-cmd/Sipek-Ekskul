@@ -29,7 +29,8 @@ export default function DashboardLayout() {
       `}>
         <Sidebar 
           isCollapsed={isSidebarCollapsed} 
-          toggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)} 
+          toggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+          onNavigate={() => setIsMobileMenuOpen(false)}
         />
       </div>
       
