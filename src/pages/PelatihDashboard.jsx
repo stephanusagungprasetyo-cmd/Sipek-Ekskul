@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuthStore } from '../store/authStore'
 import { 
@@ -83,8 +83,36 @@ export default function PelatihDashboard() {
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [sortConfig, setSortConfig] = useState({ key: 'class_name', direction: 'asc' })
 
-  // Saving indicator
+  // Saving indicator & auto-save safety refs
   const [savingId, setSavingId] = useState(null)
+  const [saveStatus, setSaveStatus] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
+  const [lastSavedAt, setLastSavedAt] = useState('')
+  const [failedCells, setFailedCells] = useState({})
+
+  const dataRef = useRef(data)
+  const serverSnapshotRef = useRef({})
+  const debounceTimersRef = useRef({})
+  const pendingSavesRef = useRef(0)
+
+  useEffect(() => {
+    dataRef.current = data
+  }, [data])
+
+  // Peringatkan browser bila user menutup tab saat penyimpanan masih berlangsung
+  useEffect(() => {
+    const handleBeforeUnload = (e) => {
+      if (pendingSavesRef.current > 0 || Object.keys(debounceTimersRef.current).length > 0) {
+        e.preventDefault()
+        e.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+      Object.values(debounceTimersRef.current).forEach(clearTimeout)
+      debounceTimersRef.current = {}
+    }
+  }, [])
 
   // Debounce search
   useEffect(() => {
@@ -334,7 +362,14 @@ export default function PelatihDashboard() {
 
       if (error) throw error
 
-      setData(scoresData || [])
+      const fetchedRows = scoresData || []
+      const snapshot = {}
+      fetchedRows.forEach(row => {
+        snapshot[row.id] = { ...row }
+      })
+      serverSnapshotRef.current = snapshot
+      setFailedCells({})
+      setData(fetchedRows)
       setTotalCount(count || 0)
     } catch (err) {
       console.error('Error fetching scores:', err)
@@ -384,7 +419,105 @@ export default function PelatihDashboard() {
   // Status apakah penilaian saat ini terkunci
   const isLocked = selectedSemester === '1' && isSemester1Locked
 
-  // Handle local state updates with input clamping (0 - 100)
+  // Handle saving score/attendance to database with automatic average recalculation, clamping, & rollback on failure
+  const handleSaveToDb = useCallback(async (id, field, value) => {
+    if (isLocked) return
+
+    const cellKey = `${id}_${field}`
+    if (debounceTimersRef.current[cellKey]) {
+      clearTimeout(debounceTimersRef.current[cellKey])
+      delete debounceTimersRef.current[cellKey]
+    }
+
+    const currentItem = dataRef.current.find(item => item.id === id)
+    if (!currentItem) return
+
+    let cleanValue = (value === '' || value === undefined || value === null) ? null : value
+    if ((field.startsWith('prac_') || field.startsWith('know_')) && cleanValue !== null) {
+      const parsed = parseFloat(cleanValue)
+      cleanValue = isNaN(parsed) ? null : Math.min(100, Math.max(0, parsed))
+    }
+
+    // Hindari request duplikat jika nilai sudah sama persis dengan yang terakhir tersimpan di server
+    const prevSnapshot = serverSnapshotRef.current[id]
+    const prevServerVal = prevSnapshot ? (prevSnapshot[field] ?? null) : undefined
+    if (prevSnapshot && prevServerVal === cleanValue) {
+      if (pendingSavesRef.current === 0 && Object.keys(debounceTimersRef.current).length === 0) {
+        setSaveStatus(prev => (prev === 'saving' ? 'saved' : prev))
+      }
+      return
+    }
+
+    pendingSavesRef.current += 1
+    setSavingId(id)
+    setSaveStatus('saving')
+    setFailedCells(prev => {
+      if (!prev[cellKey]) return prev
+      const next = { ...prev }
+      delete next[cellKey]
+      return next
+    })
+
+    const tempItem = { ...currentItem, [field]: cleanValue }
+    const avg = calculateAverage(tempItem)
+
+    try {
+      // Gunakan .select('id').single() untuk memastikan baris benar-benar ter-update (bukan ditolak diam-diam oleh RLS)
+      const { data: updatedRow, error } = await supabase
+        .from('scores')
+        .update({
+          [field]: cleanValue,
+          average_score: avg,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', id)
+        .select('id')
+        .single()
+
+      if (error || !updatedRow) {
+        throw error || new Error('Perubahan ditolak oleh server (sesi login mungkin berakhir).')
+      }
+
+      serverSnapshotRef.current[id] = {
+        ...(serverSnapshotRef.current[id] || currentItem),
+        [field]: cleanValue,
+        average_score: avg
+      }
+
+      setData(prev => prev.map(item => {
+        if (item.id === id) {
+          return { ...item, [field]: cleanValue, average_score: avg }
+        }
+        return item
+      }))
+
+      pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1)
+      if (pendingSavesRef.current === 0 && Object.keys(debounceTimersRef.current).length === 0) {
+        setSavingId(null)
+        setSaveStatus('saved')
+        setLastSavedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }))
+      }
+    } catch (err) {
+      console.error('Save score error:', err)
+      pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1)
+      if (pendingSavesRef.current === 0) setSavingId(null)
+
+      // Rollback tampilan ke nilai terakhir yang terkonfirmasi di database agar tidak menipu pengguna
+      const fallbackVal = prevSnapshot ? (prevSnapshot[field] ?? null) : null
+      setData(prev => prev.map(item => {
+        if (item.id === id) {
+          const reverted = { ...item, [field]: fallbackVal }
+          return { ...reverted, average_score: calculateAverage(reverted) }
+        }
+        return item
+      }))
+      setFailedCells(prev => ({ ...prev, [cellKey]: true }))
+      setSaveStatus('error')
+      toast.error('Gagal menyimpan nilai! Cek koneksi internet atau coba login ulang.', { id: 'save-error' })
+    }
+  }, [isLocked])
+
+  // Handle local state updates with input clamping (0 - 100) + auto-save debounce untuk Praktik & Pengetahuan
   const handleLocalChange = (id, field, value) => {
     if (isLocked) {
       toast.error('Nilai Semester 1 telah dikunci dan tidak dapat diubah.')
@@ -392,7 +525,8 @@ export default function PelatihDashboard() {
     }
 
     let displayValue = value
-    if (field.startsWith('prac_') || field.startsWith('know_')) {
+    const isNumericField = field.startsWith('prac_') || field.startsWith('know_')
+    if (isNumericField) {
       if (value !== '' && value !== null && value !== undefined) {
         const num = parseFloat(value)
         if (!isNaN(num)) {
@@ -401,48 +535,29 @@ export default function PelatihDashboard() {
         }
       }
     }
-    setData(prev => prev.map(item => {
-      if (item.id === id) {
-        return { ...item, [field]: displayValue }
-      }
-      return item
-    }))
-  }
 
-  // Handle saving score/attendance to database with automatic average recalculation & clamping
-  const handleSaveToDb = async (id, field, value) => {
-    if (isLocked) return
-
-    const currentItem = data.find(item => item.id === id)
-    if (!currentItem) return
-
-    setSavingId(id)
-    
-    let cleanValue = (value === '' || value === undefined || value === null) ? null : value
-    if ((field.startsWith('prac_') || field.startsWith('know_')) && cleanValue !== null) {
-      const parsed = parseFloat(cleanValue)
-      cleanValue = isNaN(parsed) ? null : Math.min(100, Math.max(0, parsed))
-    }
-
-    const tempItem = { ...currentItem, [field]: cleanValue }
-    const avg = calculateAverage(tempItem)
-
-    const { error } = await supabase.from('scores').update({
-      [field]: cleanValue,
-      average_score: avg,
-      updated_at: new Date().toISOString()
-    }).eq('id', id)
-
-    setSavingId(null)
-    if (error) {
-      toast.error('Gagal menyimpan nilai')
-    } else {
-      setData(prev => prev.map(item => {
+    setData(prev => {
+      const next = prev.map(item => {
         if (item.id === id) {
-          return { ...item, [field]: cleanValue, average_score: avg }
+          return { ...item, [field]: displayValue }
         }
         return item
-      }))
+      })
+      dataRef.current = next
+      return next
+    })
+
+    // Auto-save debounce (650ms) untuk nilai Praktik & Pengetahuan agar tidak bergantung onBlur saja
+    if (isNumericField) {
+      const cellKey = `${id}_${field}`
+      if (debounceTimersRef.current[cellKey]) {
+        clearTimeout(debounceTimersRef.current[cellKey])
+      }
+      setSaveStatus('saving')
+      debounceTimersRef.current[cellKey] = setTimeout(() => {
+        delete debounceTimersRef.current[cellKey]
+        handleSaveToDb(id, field, displayValue)
+      }, 650)
     }
   }
 
@@ -670,7 +785,40 @@ export default function PelatihDashboard() {
           )}
         </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-3 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 text-xs text-slate-500">
+          {/* Live Auto-Save Status Indicator */}
+          {selectedEkskul && !isLocked && saveStatus !== 'idle' && (
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                saveStatus === 'saving'
+                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                  : saveStatus === 'saved'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-rose-50 text-rose-700 border-rose-200'
+              }`}
+              title={lastSavedAt ? `Terakhir tersimpan pukul ${lastSavedAt}` : ''}
+            >
+              {saveStatus === 'saving' && (
+                <>
+                  <Loader2 size={12} className="animate-spin" />
+                  <span>Menyimpan...</span>
+                </>
+              )}
+              {saveStatus === 'saved' && (
+                <>
+                  <CheckCircle2 size={12} />
+                  <span>Tersimpan {lastSavedAt ? `(${lastSavedAt})` : ''}</span>
+                </>
+              )}
+              {saveStatus === 'error' && (
+                <>
+                  <AlertTriangle size={12} />
+                  <span>Gagal simpan — cek koneksi</span>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5">
             <span>Tampilkan:</span>
             <select
@@ -796,48 +944,60 @@ export default function PelatihDashboard() {
                         })}
 
                         {/* View 2: Nilai Praktik 1 - 5 */}
-                        {viewMode === 'practice' && [...Array(5)].map((_, i) => (
-                          <td key={i} className="p-1 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              max="100"
-                              placeholder="-"
-                              disabled={isLocked}
-                              readOnly={isLocked}
-                              className={`w-14 h-7 text-center text-xs font-bold rounded-md outline-none transition-all ${
-                                isLocked 
-                                  ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed' 
-                                  : 'bg-slate-50 border border-slate-200 focus:bg-white focus:border-primary-500 focus:ring-1 focus:ring-primary-500'
-                              }`}
-                              value={item[`prac_${i+1}`] ?? ''}
-                              onChange={(e) => handleLocalChange(item.id, `prac_${i+1}`, e.target.value)}
-                              onBlur={(e) => handleSaveToDb(item.id, `prac_${i+1}`, e.target.value)}
-                            />
-                          </td>
-                        ))}
+                        {viewMode === 'practice' && [...Array(5)].map((_, i) => {
+                          const field = `prac_${i + 1}`
+                          const isCellFailed = Boolean(failedCells[`${item.id}_${field}`])
+                          return (
+                            <td key={i} className="p-1 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                placeholder="-"
+                                disabled={isLocked}
+                                readOnly={isLocked}
+                                className={`w-14 h-7 text-center text-xs font-bold rounded-md outline-none transition-all ${
+                                  isLocked 
+                                    ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed' 
+                                    : isCellFailed
+                                    ? 'bg-rose-50 border border-rose-400 text-rose-700 ring-1 ring-rose-300'
+                                    : 'bg-slate-50 border border-slate-200 focus:bg-white focus:border-primary-500 focus:ring-1 focus:ring-primary-500'
+                                }`}
+                                value={item[field] ?? ''}
+                                onChange={(e) => handleLocalChange(item.id, field, e.target.value)}
+                                onBlur={(e) => handleSaveToDb(item.id, field, e.target.value)}
+                              />
+                            </td>
+                          )
+                        })}
 
                         {/* View 3: Nilai Pengetahuan 1 - 3 */}
-                        {viewMode === 'knowledge' && [...Array(3)].map((_, i) => (
-                          <td key={i} className="p-1 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              max="100"
-                              placeholder="-"
-                              disabled={isLocked}
-                              readOnly={isLocked}
-                              className={`w-14 h-7 text-center text-xs font-bold rounded-md outline-none transition-all ${
-                                isLocked 
-                                  ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed' 
-                                  : 'bg-slate-50 border border-slate-200 focus:bg-white focus:border-primary-500 focus:ring-1 focus:ring-primary-500'
-                              }`}
-                              value={item[`know_${i+1}`] ?? ''}
-                              onChange={(e) => handleLocalChange(item.id, `know_${i+1}`, e.target.value)}
-                              onBlur={(e) => handleSaveToDb(item.id, `know_${i+1}`, e.target.value)}
-                            />
-                          </td>
-                        ))}
+                        {viewMode === 'knowledge' && [...Array(3)].map((_, i) => {
+                          const field = `know_${i + 1}`
+                          const isCellFailed = Boolean(failedCells[`${item.id}_${field}`])
+                          return (
+                            <td key={i} className="p-1 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                placeholder="-"
+                                disabled={isLocked}
+                                readOnly={isLocked}
+                                className={`w-14 h-7 text-center text-xs font-bold rounded-md outline-none transition-all ${
+                                  isLocked 
+                                    ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed' 
+                                    : isCellFailed
+                                    ? 'bg-rose-50 border border-rose-400 text-rose-700 ring-1 ring-rose-300'
+                                    : 'bg-slate-50 border border-slate-200 focus:bg-white focus:border-primary-500 focus:ring-1 focus:ring-primary-500'
+                                }`}
+                                value={item[field] ?? ''}
+                                onChange={(e) => handleLocalChange(item.id, field, e.target.value)}
+                                onBlur={(e) => handleSaveToDb(item.id, field, e.target.value)}
+                              />
+                            </td>
+                          )
+                        })}
 
                         {/* Rerata */}
                         <td className="text-center font-bold text-slate-700 py-1.5 px-1">

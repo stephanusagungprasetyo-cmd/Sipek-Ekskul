@@ -419,40 +419,58 @@ export default function MasterData() {
     try {
       toast.loading(`Mengekspor data T.A. ${selectedYear}...`, { id: 'exporting' })
 
-      let query = supabase
-        .from('students')
-        .select(`
-          name,
-          gender,
-          class_name,
-          academic_year,
-          wajib:extracurriculars!wajib_id(name),
-          pilihan1:extracurriculars!pilihan_1_id(name),
-          pilihan2:extracurriculars!pilihan_2_id(name),
-          pilihan3:extracurriculars!pilihan_3_id(name)
-        `)
-        .order('class_name', { ascending: true })
-        .order('name', { ascending: true })
+      let allStudents = []
+      let p = 0
+      const batchSize = 1000
+      let hasMore = true
 
-      if (selectedYear === '2025/2026') {
-        query = query.or('academic_year.eq.2025/2026,academic_year.is.null')
-      } else {
-        query = query.eq('academic_year', selectedYear)
+      while (hasMore) {
+        let query = supabase
+          .from('students')
+          .select(`
+            id,
+            name,
+            gender,
+            class_name,
+            academic_year,
+            wajib:extracurriculars!wajib_id(name),
+            pilihan1:extracurriculars!pilihan_1_id(name),
+            pilihan2:extracurriculars!pilihan_2_id(name),
+            pilihan3:extracurriculars!pilihan_3_id(name)
+          `)
+          .order('id', { ascending: true })
+          .range(p * batchSize, (p + 1) * batchSize - 1)
+
+        if (selectedYear === '2025/2026') {
+          query = query.or('academic_year.eq.2025/2026,academic_year.is.null')
+        } else {
+          query = query.eq('academic_year', selectedYear)
+        }
+
+        // Filter Ekstrakurikuler jika dipilih spesifik
+        if (selectedEkskulFilter !== 'all') {
+          query = query.or(`wajib_id.eq.${selectedEkskulFilter},pilihan_1_id.eq.${selectedEkskulFilter},pilihan_2_id.eq.${selectedEkskulFilter},pilihan_3_id.eq.${selectedEkskulFilter}`)
+        }
+
+        const { data: batchData, error } = await query
+        if (error) throw error
+        if (!batchData || batchData.length === 0) break
+        allStudents = allStudents.concat(batchData)
+        if (batchData.length < batchSize) hasMore = false
+        p++
       }
 
-      // Filter Ekstrakurikuler jika dipilih spesifik
-      if (selectedEkskulFilter !== 'all') {
-        query = query.or(`wajib_id.eq.${selectedEkskulFilter},pilihan_1_id.eq.${selectedEkskulFilter},pilihan_2_id.eq.${selectedEkskulFilter},pilihan_3_id.eq.${selectedEkskulFilter}`)
-      }
-
-      const { data: allStudents, error } = await query
-
-      if (error) throw error
-
-      if (!allStudents || allStudents.length === 0) {
+      if (allStudents.length === 0) {
         toast.error(`Tidak ada data siswa untuk kriteria yang dipilih`, { id: 'exporting' })
         return
       }
+
+      // Urutkan rapi per kelas (7A-9H) lalu alfabet nama (A-Z)
+      allStudents.sort((a, b) => {
+        const clsCmp = (a.class_name || '').trim().toUpperCase().localeCompare((b.class_name || '').trim().toUpperCase(), 'id', { numeric: true, sensitivity: 'base' })
+        if (clsCmp !== 0) return clsCmp
+        return (a.name || '').trim().localeCompare((b.name || '').trim(), 'id', { sensitivity: 'base' })
+      })
 
       const excelData = allStudents.map((student, idx) => ({
         'No': idx + 1,
@@ -574,21 +592,35 @@ export default function MasterData() {
           return ekskulMap[cleaned.toLowerCase()] || ekskulMap[formatTitleCase(cleaned).toLowerCase()] || null
         }
 
-        // 4. Pre-fetch seluruh siswa yang sudah ada pada tahun ajaran target (1 query cepat)
-        let studentsPreQuery = supabase
-          .from('students')
-          .select('id, name, class_name, academic_year, wajib_id, pilihan_1_id, pilihan_2_id, pilihan_3_id')
-          .limit(10000)
+        // 4. Pre-fetch seluruh siswa yang sudah ada pada tahun ajaran target secara batched (aman melewati batas 1.000 baris Supabase)
+        let existingStudentsList = []
+        let prePage = 0
+        const preBatchSize = 1000
+        let hasMoreExisting = true
 
-        if (importTargetYear === '2025/2026') {
-          studentsPreQuery = studentsPreQuery.or('academic_year.eq.2025/2026,academic_year.is.null')
-        } else {
-          studentsPreQuery = studentsPreQuery.eq('academic_year', importTargetYear)
+        while (hasMoreExisting) {
+          let studentsPreQuery = supabase
+            .from('students')
+            .select('id, name, class_name, academic_year, wajib_id, pilihan_1_id, pilihan_2_id, pilihan_3_id')
+            .order('id', { ascending: true })
+            .range(prePage * preBatchSize, (prePage + 1) * preBatchSize - 1)
+
+          if (importTargetYear === '2025/2026') {
+            studentsPreQuery = studentsPreQuery.or('academic_year.eq.2025/2026,academic_year.is.null')
+          } else {
+            studentsPreQuery = studentsPreQuery.eq('academic_year', importTargetYear)
+          }
+
+          const { data: preBatch, error: preErr } = await studentsPreQuery
+          if (preErr) throw preErr
+          if (!preBatch || preBatch.length === 0) break
+          existingStudentsList = existingStudentsList.concat(preBatch)
+          if (preBatch.length < preBatchSize) hasMoreExisting = false
+          prePage++
         }
 
-        const { data: existingStudentsList } = await studentsPreQuery
         const studentMap = new Map()
-        existingStudentsList?.forEach(s => {
+        existingStudentsList.forEach(s => {
           const nameKey = s.name.trim().toLowerCase()
           const classKey = (s.class_name || '').trim().toLowerCase()
           studentMap.set(`${nameKey}__${classKey}`, s)
@@ -609,7 +641,7 @@ export default function MasterData() {
 
           const genderRaw = (row['JK'] || row['Jenis Kelamin'] || '').toString().trim().toUpperCase()
           const gender = genderRaw.startsWith('P') ? 'P' : 'L'
-          const className = (row['Kelas'] || '').toString().trim()
+          const className = (row['Kelas'] || '').toString().trim().toUpperCase()
           const rowYear = (row['Tahun Ajaran'] || importTargetYear || selectedYear).toString().trim()
 
           const fileKey = `${name.toLowerCase()}__${className.toLowerCase()}`
@@ -718,11 +750,13 @@ export default function MasterData() {
           }
 
           activeEkskulIds.forEach(eid => {
-            allScoreRows.push(
-              hasSemesterCol
-                ? { student_id: studentId, extracurricular_id: eid, semester: 1 }
-                : { student_id: studentId, extracurricular_id: eid }
-            )
+            if (hasSemesterCol) {
+              // Otomatis siapkan baris nilai untuk Semester 1 dan Semester 2 (ignoreDuplicates menjaga nilai lama aman)
+              allScoreRows.push({ student_id: studentId, extracurricular_id: eid, semester: 1 })
+              allScoreRows.push({ student_id: studentId, extracurricular_id: eid, semester: 2 })
+            } else {
+              allScoreRows.push({ student_id: studentId, extracurricular_id: eid })
+            }
           })
         })
 

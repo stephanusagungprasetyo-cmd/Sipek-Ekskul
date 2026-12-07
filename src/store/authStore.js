@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase'
 
 export const useAuthStore = create(
   persist(
-    (set) => ({
+    (set, get) => ({
       user: null,
       profile: null,
       loading: true,
@@ -63,6 +63,39 @@ export const useAuthStore = create(
         } else {
           set({ user: null, profile: null, loading: false })
         }
+      },
+
+      initAuthListener: () => {
+        const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+          if (event === 'SIGNED_OUT' || !session) {
+            set({ user: null, profile: null, loading: false })
+            return
+          }
+
+          if (event === 'TOKEN_REFRESHED') {
+            set({ user: session.user, loading: false })
+            return
+          }
+
+          if (event === 'SIGNED_IN') {
+            set({ user: session.user })
+            const currentProfile = get().profile
+            if (!currentProfile || currentProfile.id !== session.user.id) {
+              // Jalankan di luar auth lock Supabase (setTimeout 0) untuk mencegah deadlock SDK v2
+              setTimeout(async () => {
+                const { data: profile } = await supabase
+                  .from('profiles')
+                  .select('*, extracurriculars(id, name)')
+                  .eq('id', session.user.id)
+                  .single()
+                if (profile) {
+                  set({ user: session.user, profile, loading: false })
+                }
+              }, 0)
+            }
+          }
+        })
+        return () => subscription?.unsubscribe()
       }
     }),
     {

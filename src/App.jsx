@@ -40,11 +40,15 @@ const HomeRedirect = () => {
 }
 
 function App() {
-  const { refreshSession } = useAuthStore()
+  const { refreshSession, initAuthListener } = useAuthStore()
 
   useEffect(() => {
     refreshSession()
-  }, [])
+    const unsubscribe = initAuthListener()
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe()
+    }
+  }, [refreshSession, initAuthListener])
 
   return (
     <Router basename={import.meta.env.BASE_URL}>

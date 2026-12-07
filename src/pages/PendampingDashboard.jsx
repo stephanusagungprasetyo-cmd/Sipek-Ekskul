@@ -33,6 +33,20 @@ const getGrade = (score) => {
   return 'C'
 }
 
+const isScoreFilled = (score) => {
+  if (!score) return false
+  for (let i = 1; i <= 12; i++) {
+    if (score[`att_${i}`]) return true
+  }
+  for (let i = 1; i <= 5; i++) {
+    if (score[`prac_${i}`] !== null && score[`prac_${i}`] !== undefined && score[`prac_${i}`] !== '') return true
+  }
+  for (let i = 1; i <= 3; i++) {
+    if (score[`know_${i}`] !== null && score[`know_${i}`] !== undefined && score[`know_${i}`] !== '') return true
+  }
+  return (score.average_score || 0) > 0
+}
+
 export default function PendampingDashboard() {
   const navigate = useNavigate()
 
@@ -109,7 +123,15 @@ export default function PendampingDashboard() {
       while (hasMore) {
         let query = supabase
           .from('scores')
-          .select('extracurricular_id, semester, average_score, att_1, student:students!inner(academic_year)')
+          .select(`
+            id, extracurricular_id, semester, average_score,
+            att_1, att_2, att_3, att_4, att_5, att_6,
+            att_7, att_8, att_9, att_10, att_11, att_12,
+            prac_1, prac_2, prac_3, prac_4, prac_5,
+            know_1, know_2, know_3,
+            student:students!inner(academic_year)
+          `)
+          .order('id', { ascending: true })
           .range(p * batchSize, (p + 1) * batchSize - 1)
 
         if (selectedYear === '2025/2026') {
@@ -123,7 +145,15 @@ export default function PendampingDashboard() {
         if (error) {
           let fbQuery = supabase
             .from('scores')
-            .select('extracurricular_id, average_score, att_1, student:students!inner(academic_year)')
+            .select(`
+              id, extracurricular_id, average_score,
+              att_1, att_2, att_3, att_4, att_5, att_6,
+              att_7, att_8, att_9, att_10, att_11, att_12,
+              prac_1, prac_2, prac_3, prac_4, prac_5,
+              know_1, know_2, know_3,
+              student:students!inner(academic_year)
+            `)
+            .order('id', { ascending: true })
             .range(p * batchSize, (p + 1) * batchSize - 1)
 
           if (selectedYear === '2025/2026') {
@@ -154,7 +184,7 @@ export default function PendampingDashboard() {
       const calculated = ekskuls.map(e => {
         const scoresThisEkskul = semesterFilteredScores.filter(s => s.extracurricular_id === e.id)
         const total = scoresThisEkskul.length
-        const filled = scoresThisEkskul.filter(s => s.att_1 || s.average_score > 0).length
+        const filled = scoresThisEkskul.filter(s => isScoreFilled(s)).length
         totalFilled += filled
 
         return {
@@ -874,7 +904,7 @@ export default function PendampingDashboard() {
                         {studentsScores.map((item, idx) => {
                           const avg = item.average_score || 0
                           const grade = getGrade(avg)
-                          const isFilled = item.att_1 || avg > 0
+                          const isFilled = isScoreFilled(item)
 
                           return (
                             <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">

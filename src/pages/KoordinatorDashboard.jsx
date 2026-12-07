@@ -26,7 +26,8 @@ import {
   Lock,
   Unlock,
   Eye,
-  Filter
+  Filter,
+  RefreshCw
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -116,6 +117,7 @@ export default function KoordinatorDashboard({ pageMode = 'dashboard' }) {
   const [selectedYear, setSelectedYear] = useState('2026/2027')
   const [selectedSemester, setSelectedSemester] = useState('1')
   const [isSemester1Locked, setIsSemester1Locked] = useState(false)
+  const [isSyncingSem2, setIsSyncingSem2] = useState(false)
 
   // Active View Tab: 'monitoring' (Monitoring Nilai) atau 'rekap' (Rekap Nilai Siswa)
   const [activeView, setActiveView] = useState(pageMode === 'rekap' ? 'rekap' : 'monitoring')
@@ -213,6 +215,79 @@ export default function KoordinatorDashboard({ pageMode = 'dashboard' }) {
       toast.success(newStatus ? 'Nilai Semester 1 berhasil dikunci' : 'Kunci nilai Semester 1 berhasil dibuka')
     } catch (err) {
       toast.error(err.message)
+    }
+  }
+
+  // Sinkronisasi baris nilai Semester 2 bagi seluruh siswa pada Tahun Ajaran aktif (aman, tidak menimpa nilai yang sudah ada)
+  const handleSyncSemester2 = async () => {
+    if (!window.confirm(`Siapkan seluruh daftar siswa T.A. ${selectedYear} untuk penilaian Semester 2? Nilai Semester 2 yang sudah diisi tidak akan ditimpa.`)) return
+
+    setIsSyncingSem2(true)
+    toast.loading(`Menyiapkan data Semester 2 T.A. ${selectedYear}...`, { id: 'sync-sem2' })
+
+    try {
+      let allStudents = []
+      let p = 0
+      const batchSize = 1000
+      let hasMore = true
+
+      while (hasMore) {
+        let query = supabase
+          .from('students')
+          .select('id, wajib_id, pilihan_1_id, pilihan_2_id, pilihan_3_id, sem2_pilihan_1_id, sem2_pilihan_2_id, sem2_pilihan_3_id')
+          .order('id', { ascending: true })
+          .range(p * batchSize, (p + 1) * batchSize - 1)
+
+        if (selectedYear === '2025/2026') {
+          query = query.or('academic_year.eq.2025/2026,academic_year.is.null')
+        } else {
+          query = query.eq('academic_year', selectedYear)
+        }
+
+        const { data, error } = await query
+        if (error) throw error
+        if (!data || data.length === 0) break
+        allStudents = allStudents.concat(data)
+        if (data.length < batchSize) hasMore = false
+        p++
+      }
+
+      const sem2Map = new Map()
+      allStudents.forEach(s => {
+        const ekskulIds = [
+          s.wajib_id,
+          s.sem2_pilihan_1_id || s.pilihan_1_id,
+          s.sem2_pilihan_2_id || s.pilihan_2_id,
+          s.sem2_pilihan_3_id || s.pilihan_3_id
+        ].filter(Boolean)
+
+        ekskulIds.forEach(eid => {
+          const key = `${s.id}_${eid}_2`
+          if (!sem2Map.has(key)) {
+            sem2Map.set(key, { student_id: s.id, extracurricular_id: eid, semester: 2 })
+          }
+        })
+      })
+
+      const sem2Rows = Array.from(sem2Map.values())
+      const CHUNK = 200
+      for (let i = 0; i < sem2Rows.length; i += CHUNK) {
+        const chunk = sem2Rows.slice(i, i + CHUNK)
+        const { error } = await supabase.from('scores').upsert(chunk, {
+          onConflict: 'student_id,extracurricular_id,semester',
+          ignoreDuplicates: true
+        })
+        if (error) throw error
+      }
+
+      toast.success(`Data Semester 2 siap! (${allStudents.length} siswa / ${sem2Rows.length} baris ekskul tersinkronisasi)`, { id: 'sync-sem2' })
+      fetchMonitoringData()
+      if (activeView === 'rekap' || pageMode === 'rekap') fetchRekapData()
+    } catch (err) {
+      console.error('Error syncing semester 2:', err)
+      toast.error('Gagal menyiapkan data Semester 2: ' + err.message, { id: 'sync-sem2' })
+    } finally {
+      setIsSyncingSem2(false)
     }
   }
 
@@ -1011,8 +1086,20 @@ export default function KoordinatorDashboard({ pageMode = 'dashboard' }) {
           </div>
         </div>
 
-        {/* Tombol Kunci Nilai Semester 1 */}
-        <div className="flex items-center gap-3">
+        {/* Tombol Aksi: Siapkan Sem. 2 (khusus saat Sem. 2 aktif) & Kunci Nilai Semester 1 */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {selectedSemester === '2' && (
+            <button
+              onClick={handleSyncSemester2}
+              disabled={isSyncingSem2}
+              className="btn bg-primary-50 hover:bg-primary-100 text-primary-700 border border-primary-200 flex items-center gap-1.5 text-xs font-bold py-2 px-3.5 rounded-xl transition-all shadow-sm disabled:opacity-60"
+              title="Lengkapi seluruh daftar siswa Tahun Ajaran ini agar muncul di penilaian Semester 2 tanpa menimpa nilai yang sudah diisi"
+            >
+              {isSyncingSem2 ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+              <span>{isSyncingSem2 ? 'Menyiapkan...' : 'Siapkan Data Sem. 2'}</span>
+            </button>
+          )}
+
           <button
             onClick={handleToggleLockSemester1}
             className={`btn flex items-center gap-1.5 text-xs font-bold py-2 px-3.5 rounded-xl transition-all shadow-sm ${
